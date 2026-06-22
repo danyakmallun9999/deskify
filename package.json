@@ -1,6 +1,6 @@
 {
   "name": "deskify-cli",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "An interactive, zero-dependency CLI tool to turn web pages into Linux desktop applications using Nativefier.",
   "main": "deskify.js",
   "bin": {
