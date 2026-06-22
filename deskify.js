@@ -359,6 +359,26 @@ async function createFlow(hasDesktopUtils) {
     }
   }
 
+  // Adjust permissions on the app directory and icon file to ensure GNOME can load them
+  try {
+    fs.chmodSync(appFolder, 0o755);
+    if (fs.existsSync(destIconPath)) {
+      fs.chmodSync(destIconPath, 0o644);
+      
+      // Auto-resize extremely large custom icons to 256x256 using convert (ImageMagick)
+      try {
+        execSync('command -v convert', { stdio: 'ignore' });
+        log.info('Optimizing icon resolution (resizing to 256x256)...');
+        execSync(`convert "${destIconPath}" -resize 256x256 "${destIconPath}"`, { stdio: 'ignore' });
+        log.success('Icon optimized and resized successfully!');
+      } catch (e) {
+        // Skip optimization if convert is not installed
+      }
+    }
+  } catch (e) {
+    log.warn(`Could not adjust permissions on folder/icon: ${e.message}`);
+  }
+
   // 10. Dynamic StartupWMClass resolver by reading package.json
   log.bold('\n[3/4] Resolving Linux window class (StartupWMClass)...');
   
