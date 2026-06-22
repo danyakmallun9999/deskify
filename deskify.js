@@ -456,6 +456,11 @@ function runPreflightChecks() {
 
 // Core creation flow (formerly main)
 async function createFlow(hasDesktopUtils) {
+  console.clear();
+  printHeader();
+  log.bold('--- Create a New Desktop Application ---');
+  console.log('');
+
   // 1. Prompt for URL
   let targetUrlInput = '';
   while (!targetUrlInput) {
@@ -732,7 +737,10 @@ X-Generated-By=deskify
 
 // Interactive Uninstallation flow
 async function uninstallFlow(hasDesktopUtils) {
-  log.bold('\n--- Uninstall Deskify Application ---');
+  console.clear();
+  printHeader();
+  log.bold('--- Uninstall an Existing Application ---');
+  console.log('');
   const desktopEntriesDir = expandHome('~/.local/share/applications');
   
   if (!fs.existsSync(desktopEntriesDir)) {
