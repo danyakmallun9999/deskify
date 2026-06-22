@@ -89,6 +89,119 @@ async function askYesNo(questionText, defaultYes = true) {
   return answer.toLowerCase().startsWith('y');
 }
 
+// Helper for arrow-key interactive selection menu (zero-dependency)
+function selectOption(questionText, options, defaultIndex = 0) {
+  return new Promise((resolve) => {
+    let selectedIndex = defaultIndex;
+    const rl = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout
+    });
+    
+    // Enable raw keypress listening
+    readline.emitKeypressEvents(process.stdin, rl);
+    if (process.stdin.isTTY) {
+      process.stdin.setRawMode(true);
+    }
+    
+    // Hide standard cursor
+    process.stdout.write('\x1B[?25l');
+
+    function renderMenu() {
+      console.log(`\n${colors.bright}${colors.cyan}❯${colors.reset} ${colors.bright}${questionText}${colors.reset}`);
+      options.forEach((opt, idx) => {
+        if (idx === selectedIndex) {
+          console.log(`  ${colors.cyan}${colors.bright}❯ ${opt}${colors.reset}`);
+        } else {
+          console.log(`    ${colors.dim}${opt}${colors.reset}`);
+        }
+      });
+    }
+
+    renderMenu();
+
+    function onKeypress(str, key) {
+      // Move cursor back up options.length + 2 lines and clear them
+      const linesToMove = options.length + 2;
+      process.stdout.write(`\x1B[${linesToMove}A`);
+      for (let i = 0; i < linesToMove; i++) {
+        process.stdout.write('\x1B[2K\n');
+      }
+      process.stdout.write(`\x1B[${linesToMove}A`);
+
+      if (key) {
+        if (key.name === 'up') {
+          selectedIndex = (selectedIndex - 1 + options.length) % options.length;
+        } else if (key.name === 'down') {
+          selectedIndex = (selectedIndex + 1) % options.length;
+        } else if (key.name === 'return' || key.name === 'enter') {
+          cleanup();
+          resolve(selectedIndex);
+          return;
+        } else if (key.ctrl && key.name === 'c') {
+          cleanup();
+          process.stdout.write('\n');
+          process.exit(0);
+        }
+      }
+      renderMenu();
+    }
+
+    function cleanup() {
+      process.stdin.removeListener('keypress', onKeypress);
+      if (process.stdin.isTTY) {
+        process.stdin.setRawMode(false);
+      }
+      // Show cursor again
+      process.stdout.write('\x1B[?25h');
+      rl.close();
+      
+      // Clear the menu before resolving so the console is kept clean
+      const linesToMove = options.length + 2;
+      process.stdout.write(`\x1B[${linesToMove}A`);
+      for (let i = 0; i < linesToMove; i++) {
+        process.stdout.write('\x1B[2K\n');
+      }
+      process.stdout.write(`\x1B[${linesToMove}A`);
+    }
+
+    process.stdin.on('keypress', onKeypress);
+  });
+}
+
+// Spinner variables and functions
+let spinnerInterval = null;
+function startSpinner(msg) {
+  const frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+  let i = 0;
+  // Hide cursor
+  process.stdout.write('\x1B[?25l');
+  process.stdout.write(`${colors.cyan}${frames[0]}${colors.reset} ${msg}`);
+  spinnerInterval = setInterval(() => {
+    i = (i + 1) % frames.length;
+    process.stdout.write(`\r${colors.cyan}${frames[i]}${colors.reset} ${msg}`);
+  }, 80);
+}
+
+function stopSpinner(success = true, statusMsg = '') {
+  if (spinnerInterval) {
+    clearInterval(spinnerInterval);
+    spinnerInterval = null;
+  }
+  // Clear the spinner line
+  process.stdout.write('\r\x1B[2K');
+  // Show cursor
+  process.stdout.write('\x1B[?25h');
+  
+  if (statusMsg) {
+    if (success) {
+      console.log(`${colors.green}✔${colors.reset} ${statusMsg}`);
+    } else {
+      console.log(`${colors.red}✖${colors.reset} ${statusMsg}`);
+    }
+  }
+}
+
 // Extract domain and subdomains for smart defaults
 function parseUrlDetails(urlStr) {
   try {
@@ -240,6 +353,7 @@ function extractIconUrl(html, baseUrl) {
 
 // Dynamic favicon downloader flow supporting Google API, direct scraping, and default fallback
 async function downloadFaviconFlow(targetUrl, domain, outputPath) {
+  startSpinner('Fetching website favicon...');
   // 1. Try Google Favicon Service (follows redirects)
   const googleUrl = `https://www.google.com/s2/favicons?sz=128&domain=${domain}`;
   let success = await downloadUrl(googleUrl, outputPath);
@@ -247,21 +361,25 @@ async function downloadFaviconFlow(targetUrl, domain, outputPath) {
     // Verify it didn't download a tiny 1x1 default spacer/404 image (file size less than 1KB)
     try {
       const stats = fs.statSync(outputPath);
-      if (stats.size > 1000) return true; // Keep it if it's a real icon
+      if (stats.size > 1000) {
+        stopSpinner(true, 'Favicon downloaded successfully!');
+        return true; 
+      }
       fs.unlinkSync(outputPath); // Delete generic tiny favicon
     } catch (e) {}
   }
 
   // 2. Try scraping target URL directly (great for local/private servers)
-  log.info('Google Favicon service failed or returned fallback. Scraping website directly...');
   try {
     const html = await getHtml(targetUrl);
     if (html) {
       const iconUrl = extractIconUrl(html, targetUrl);
       if (iconUrl) {
-        log.info(`Found custom icon link in HTML: ${iconUrl}`);
         success = await downloadUrl(iconUrl, outputPath);
-        if (success) return true;
+        if (success) {
+          stopSpinner(true, 'Favicon scraped and downloaded successfully!');
+          return true;
+        }
       }
     }
   } catch (e) {
@@ -269,16 +387,19 @@ async function downloadFaviconFlow(targetUrl, domain, outputPath) {
   }
 
   // 3. Try default fallback path: https://domain/favicon.ico
-  log.info('Scraper failed. Trying default fallback path /favicon.ico...');
   try {
     const parsed = new URL(targetUrl);
     const fallbackUrl = `${parsed.protocol}//${parsed.host}/favicon.ico`;
     success = await downloadUrl(fallbackUrl, outputPath);
-    if (success) return true;
+    if (success) {
+      stopSpinner(true, 'Default favicon.ico downloaded successfully!');
+      return true;
+    }
   } catch (e) {
     // Ignore fallback errors
   }
 
+  stopSpinner(false, 'Could not download favicon. Fallback to default Electron icon.');
   return false;
 }
 
@@ -298,12 +419,13 @@ function printHeader() {
 
 // Verification checks
 function runPreflightChecks() {
-  log.info('Running system pre-flight checks...');
+  startSpinner('Running system pre-flight checks...');
   
   // 1. Check Node.js
   try {
     execSync('node -v', { stdio: 'ignore' });
   } catch (e) {
+    stopSpinner(false, 'Pre-flight checks failed.');
     log.error('Node.js is not installed or not in PATH.');
     process.exit(1);
   }
@@ -312,6 +434,7 @@ function runPreflightChecks() {
   try {
     execSync('npm -v', { stdio: 'ignore' });
   } catch (e) {
+    stopSpinner(false, 'Pre-flight checks failed.');
     log.error('NPM is not installed or not in PATH.');
     process.exit(1);
   }
@@ -322,10 +445,12 @@ function runPreflightChecks() {
     execSync('command -v update-desktop-database', { stdio: 'ignore' });
   } catch (e) {
     hasDesktopUtils = false;
-    log.warn('update-desktop-database not found. Shortcuts might not register instantly.');
   }
 
-  log.success('Pre-flight checks passed successfully!\n');
+  stopSpinner(true, 'Pre-flight checks passed successfully!\n');
+  if (!hasDesktopUtils) {
+    log.warn('update-desktop-database not found. Shortcuts might not register instantly.');
+  }
   return { hasDesktopUtils };
 }
 
@@ -363,10 +488,7 @@ async function createFlow(hasDesktopUtils) {
     const success = await downloadFaviconFlow(targetUrl, urlDetails.hostname, tempIconPath);
     
     if (success) {
-      log.success('Favicon downloaded successfully!');
       iconPath = tempIconPath;
-    } else {
-      log.warn('Could not download favicon. Fallback to default Electron icon.');
     }
   } else {
     const localIcon = await ask('Enter local PNG icon file path (leave empty for none)');
@@ -661,27 +783,17 @@ async function uninstallFlow(hasDesktopUtils) {
     return;
   }
 
-  log.bold('\nDiscovered Applications:');
-  deskifyApps.forEach((app, index) => {
-    console.log(`${index + 1}) ${colors.green}${app.appName}${colors.reset} ${colors.dim}(Shortcut: ${app.file})${colors.reset}`);
-  });
-  console.log(`${deskifyApps.length + 1}) Cancel`);
-  console.log('');
+  const appOptions = deskifyApps.map(app => `${app.appName} ${colors.dim}(Shortcut: ${app.file})${colors.reset}`);
+  appOptions.push('Cancel');
 
-  const choiceStr = await ask(`Select an application to uninstall (1-${deskifyApps.length + 1})`, `${deskifyApps.length + 1}`);
-  const choice = parseInt(choiceStr, 10);
-
-  if (isNaN(choice) || choice < 1 || choice > deskifyApps.length + 1) {
-    log.error('Invalid selection.');
-    return;
-  }
-
-  if (choice === deskifyApps.length + 1) {
+  const selectedIdx = await selectOption('Select an application to uninstall', appOptions, appOptions.length - 1);
+  
+  if (selectedIdx === appOptions.length - 1) {
     log.info('Uninstallation cancelled.');
     return;
   }
 
-  const targetApp = deskifyApps[choice - 1];
+  const targetApp = deskifyApps[selectedIdx];
   
   log.warn(`\nAre you sure you want to permanently delete ${colors.red}${targetApp.appName}${colors.reset}?`);
   log.warn(`This will delete:`);
@@ -734,39 +846,38 @@ async function uninstallFlow(hasDesktopUtils) {
 
 // Main execution function
 async function main() {
-  printHeader();
-  const { hasDesktopUtils } = runPreflightChecks();
-
   while (true) {
-    console.log(`\n${colors.bright}=== Deskify Main Menu ===${colors.reset}`);
-    console.log(`1) ${colors.green}Create a new Desktop App${colors.reset}`);
-    console.log(`2) ${colors.red}Uninstall an existing App${colors.reset}`);
-    console.log(`3) Exit`);
-    console.log('');
+    printHeader();
+    const { hasDesktopUtils } = runPreflightChecks();
 
-    const choice = await ask('Select an option (1-3)', '1');
+    const options = [
+      'Create a new Desktop App',
+      'Uninstall an existing App',
+      'Exit'
+    ];
+
+    const selectedIdx = await selectOption('Deskify Main Menu', options, 0);
     
-    if (choice === '1') {
+    if (selectedIdx === 0) {
       try {
         await createFlow(hasDesktopUtils);
       } catch (e) {
         log.error('An error occurred during application creation:');
         console.error(e);
       }
-    } else if (choice === '2') {
+    } else if (selectedIdx === 1) {
       try {
         await uninstallFlow(hasDesktopUtils);
       } catch (e) {
         log.error('An error occurred during application uninstallation:');
         console.error(e);
       }
-    } else if (choice === '3') {
+    } else if (selectedIdx === 2) {
       log.info('Thank you for using Deskify! Goodbye! 👋');
       process.exit(0);
-    } else {
-      log.error('Invalid option. Please enter 1, 2, or 3.');
     }
-    console.log(`\n${colors.dim}--------------------------------------------------${colors.reset}`);
+    
+    await ask('Press Enter to return to the Main Menu...');
   }
 }
 
