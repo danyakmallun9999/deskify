@@ -432,7 +432,7 @@ async function main() {
   const desktopContent = `[Desktop Entry]
 Name=${appName}
 Comment=${appName} Web Desktop App
-Exec="${execPath}"
+Exec=${execPath}
 Icon=${finalIconPath}
 Terminal=false
 Type=Application
