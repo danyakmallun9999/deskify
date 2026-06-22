@@ -62,22 +62,72 @@ function expandHome(pathStr) {
   return pathStr;
 }
 
-// Helper to ask a question via readline
+// Helper to ask a question via raw-keypress to capture the Escape (ESC) key
 function ask(questionText, defaultValue = '') {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout
-  });
-
-  return new Promise((resolve) => {
-    const formattedQuestion = defaultValue 
+  return new Promise((resolve, reject) => {
+    const prompt = defaultValue 
       ? `${colors.bright}${questionText}${colors.reset} ${colors.dim}(default: ${defaultValue})${colors.reset}: `
       : `${colors.bright}${questionText}${colors.reset}: `;
-
-    rl.question(formattedQuestion, (answer) => {
-      rl.close();
-      resolve(answer.trim() || defaultValue);
+      
+    process.stdout.write(prompt);
+    
+    let buffer = '';
+    const rl = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout
     });
+    
+    // Enable raw keypress listening
+    readline.emitKeypressEvents(process.stdin, rl);
+    if (process.stdin.isTTY) {
+      process.stdin.setRawMode(true);
+    }
+    
+    function onKeypress(str, key) {
+      if (key) {
+        if (key.name === 'escape') {
+          cleanup();
+          reject(new Error('ESC'));
+          return;
+        }
+        if (key.ctrl && key.name === 'c') {
+          cleanup();
+          process.stdout.write('\n');
+          process.exit(0);
+        }
+        if (key.name === 'return' || key.name === 'enter') {
+          cleanup();
+          process.stdout.write('\n');
+          resolve(buffer.trim() || defaultValue);
+          return;
+        }
+        if (key.name === 'backspace') {
+          if (buffer.length > 0) {
+            buffer = buffer.slice(0, -1);
+            // Clear line and redraw prompt + buffer
+            process.stdout.write('\r\x1B[2K');
+            process.stdout.write(prompt + buffer);
+          }
+          return;
+        }
+      }
+      
+      // Write standard character
+      if (str && str.length === 1 && !key.ctrl && !key.meta) {
+        buffer += str;
+        process.stdout.write(str);
+      }
+    }
+    
+    function cleanup() {
+      process.stdin.removeListener('keypress', onKeypress);
+      if (process.stdin.isTTY) {
+        process.stdin.setRawMode(false);
+      }
+      rl.close();
+    }
+    
+    process.stdin.on('keypress', onKeypress);
   });
 }
 
@@ -137,6 +187,10 @@ function selectOption(questionText, options, defaultIndex = 0) {
         } else if (key.name === 'return' || key.name === 'enter') {
           cleanup();
           resolve(selectedIndex);
+          return;
+        } else if (key.name === 'escape') {
+          cleanup();
+          resolve(options.length - 1); // select the last option (Cancel/Exit)
           return;
         } else if (key.ctrl && key.name === 'c') {
           cleanup();
@@ -461,83 +515,100 @@ async function createFlow(hasDesktopUtils) {
   log.bold('--- Create a New Desktop Application ---');
   console.log('');
 
-  // 1. Prompt for URL
-  let targetUrlInput = '';
-  while (!targetUrlInput) {
-    targetUrlInput = await ask('Enter Website URL (e.g., https://nextcloud.com)');
-    if (!targetUrlInput) {
-      log.error('URL cannot be empty. Please try again.');
-    }
-  }
-
-  // Parse details for defaults
-  const urlDetails = parseUrlDetails(targetUrlInput);
-  const targetUrl = urlDetails.cleanUrl;
-  
-  log.info(`Parsed Target URL: ${colors.bright}${targetUrl}${colors.reset}`);
-
-  // 2. Prompt for Name
-  const appName = await ask('Enter Application Name', urlDetails.nameDefault);
-
-  // 3. Prompt for Icon
+  // Variables declared outside block for subsequent Nativefier compilation
+  let targetUrl = '';
+  let appName = '';
   let iconPath = '';
-  const useFavicon = await askYesNo('Download and use website favicon as app icon?', true);
-  
-  if (useFavicon) {
-    const tempIconDir = path.join(os.tmpdir(), 'deskify');
-    if (!fs.existsSync(tempIconDir)) {
-      fs.mkdirSync(tempIconDir, { recursive: true });
-    }
-    const tempIconPath = path.join(tempIconDir, `${appName.toLowerCase()}_favicon.png`);
-    
-    const success = await downloadFaviconFlow(targetUrl, urlDetails.hostname, tempIconPath);
-    
-    if (success) {
-      iconPath = tempIconPath;
-    }
-  } else {
-    const localIcon = await ask('Enter local PNG icon file path (leave empty for none)');
-    if (localIcon) {
-      const expandedIconPath = expandHome(localIcon);
-      if (fs.existsSync(expandedIconPath)) {
-        iconPath = expandedIconPath;
-      } else {
-        log.warn(`File "${localIcon}" not found. Fallback to default Electron icon.`);
+  let persistSession = true;
+  let internalUrlsRegex = '';
+  let width = '1200';
+  let height = '800';
+  let installPath = '';
+
+  try {
+    // 1. Prompt for URL
+    let targetUrlInput = '';
+    while (!targetUrlInput) {
+      targetUrlInput = await ask('Enter Website URL (e.g., https://nextcloud.com)');
+      if (!targetUrlInput) {
+        log.error('URL cannot be empty. Please try again.');
       }
     }
-  }
 
-  // 4. Prompt for Persist option
-  const persistSession = await askYesNo('Persist session cookies, local storage, and cache?', true);
+    // Parse details for defaults
+    const urlDetails = parseUrlDetails(targetUrlInput);
+    targetUrl = urlDetails.cleanUrl;
+    
+    log.info(`Parsed Target URL: ${colors.bright}${targetUrl}${colors.reset}`);
 
-  // 5. Prompt for Internal URLs Regex
-  const internalUrlsRegex = await ask('Internal URL pattern regex', urlDetails.regexDefault);
+    // 2. Prompt for Name
+    appName = await ask('Enter Application Name', urlDetails.nameDefault);
 
-  // 6. Window Dimensions
-  const width = await ask('Window width (pixels)', '1200');
-  const height = await ask('Window height (pixels)', '800');
+    // 3. Prompt for Icon
+    const useFavicon = await askYesNo('Download and use website favicon as app icon?', true);
+    
+    if (useFavicon) {
+      const tempIconDir = path.join(os.tmpdir(), 'deskify');
+      if (!fs.existsSync(tempIconDir)) {
+        fs.mkdirSync(tempIconDir, { recursive: true });
+      }
+      const tempIconPath = path.join(tempIconDir, `${appName.toLowerCase()}_favicon.png`);
+      
+      const success = await downloadFaviconFlow(targetUrl, urlDetails.hostname, tempIconPath);
+      
+      if (success) {
+        iconPath = tempIconPath;
+      }
+    } else {
+      const localIcon = await ask('Enter local PNG icon file path (leave empty for none)');
+      if (localIcon) {
+        const expandedIconPath = expandHome(localIcon);
+        if (fs.existsSync(expandedIconPath)) {
+          iconPath = expandedIconPath;
+        } else {
+          log.warn(`File "${localIcon}" not found. Fallback to default Electron icon.`);
+        }
+      }
+    }
 
-  // 7. Installation Path
-  const installPathInput = await ask('Installation directory', '~/Apps');
-  const installPath = expandHome(installPathInput);
+    // 4. Prompt for Persist option
+    persistSession = await askYesNo('Persist session cookies, local storage, and cache?', true);
 
-  // Summary before execution
-  console.log(`\n${colors.bright}--- Build Configuration Summary ---${colors.reset}`);
-  console.log(`App Name:      ${colors.green}${appName}${colors.reset}`);
-  console.log(`Target URL:    ${targetUrl}`);
-  console.log(`Persist:       ${persistSession ? 'Yes' : 'No'}`);
-  console.log(`Internal URLs: ${internalUrlsRegex}`);
-  console.log(`Dimensions:    ${width}x${height}`);
-  console.log(`Install Dir:   ${installPath}`);
-  if (iconPath) {
-    console.log(`Icon Path:     ${iconPath}`);
-  }
-  console.log(`${colors.dim}------------------------------------${colors.reset}\n`);
+    // 5. Prompt for Internal URLs Regex
+    internalUrlsRegex = await ask('Internal URL pattern regex', urlDetails.regexDefault);
 
-  const proceed = await askYesNo('Proceed with build?', true);
-  if (!proceed) {
-    log.warn('Build aborted by user.');
-    return;
+    // 6. Window Dimensions
+    width = await ask('Window width (pixels)', '1200');
+    height = await ask('Window height (pixels)', '800');
+
+    // 7. Installation Path
+    const installPathInput = await ask('Installation directory', '~/Apps');
+    installPath = expandHome(installPathInput);
+
+    // Summary before execution
+    console.log(`\n${colors.bright}--- Build Configuration Summary ---${colors.reset}`);
+    console.log(`App Name:      ${colors.green}${appName}${colors.reset}`);
+    console.log(`Target URL:    ${targetUrl}`);
+    console.log(`Persist:       ${persistSession ? 'Yes' : 'No'}`);
+    console.log(`Internal URLs: ${internalUrlsRegex}`);
+    console.log(`Dimensions:    ${width}x${height}`);
+    console.log(`Install Dir:   ${installPath}`);
+    if (iconPath) {
+      console.log(`Icon Path:     ${iconPath}`);
+    }
+    console.log(`${colors.dim}------------------------------------${colors.reset}\n`);
+
+    const proceed = await askYesNo('Proceed with build?', true);
+    if (!proceed) {
+      log.warn('Build aborted by user.');
+      return { success: false, cancelled: true };
+    }
+  } catch (e) {
+    if (e.message === 'ESC') {
+      log.warn('\nBuild cancelled by user (ESC pressed). Returning to Main Menu...');
+      return { success: false, cancelled: true };
+    }
+    throw e;
   }
 
   // Ensure install path exists
@@ -578,7 +649,7 @@ async function createFlow(hasDesktopUtils) {
   } catch (error) {
     log.error('Nativefier failed to compile the application.');
     console.error(error.message);
-    return;
+    return { success: false };
   }
 
   // 9. Find generated directory
@@ -595,7 +666,7 @@ async function createFlow(hasDesktopUtils) {
   if (!targetDirName) {
     log.error(`Could not locate the generated application directory in ${installPath}.`);
     log.info(`Available folders: ${files.join(', ')}`);
-    return;
+    return { success: false };
   }
 
   const appFolder = path.join(installPath, targetDirName);
@@ -733,6 +804,7 @@ X-Generated-By=deskify
   console.log(`Shortcut Path: ${colors.cyan}${desktopFilePath}${colors.reset}`);
   console.log(`WM_Class ID:   ${colors.magenta}${startupWMClass}${colors.reset}`);
   console.log(`\nYou can now search for "${appName}" in your Linux App menu! 🚀\n`);
+  return { success: true };
 }
 
 // Interactive Uninstallation flow
@@ -745,7 +817,7 @@ async function uninstallFlow(hasDesktopUtils) {
   
   if (!fs.existsSync(desktopEntriesDir)) {
     log.warn('No local application shortcuts directory found.');
-    return;
+    return { success: false };
   }
 
   const files = fs.readdirSync(desktopEntriesDir);
@@ -788,7 +860,7 @@ async function uninstallFlow(hasDesktopUtils) {
 
   if (deskifyApps.length === 0) {
     log.info('No applications generated by deskify were found.');
-    return;
+    return { success: false };
   }
 
   const appOptions = deskifyApps.map(app => `${app.appName} ${colors.dim}(Shortcut: ${app.file})${colors.reset}`);
@@ -798,7 +870,7 @@ async function uninstallFlow(hasDesktopUtils) {
   
   if (selectedIdx === appOptions.length - 1) {
     log.info('Uninstallation cancelled.');
-    return;
+    return { success: false, cancelled: true };
   }
 
   const targetApp = deskifyApps[selectedIdx];
@@ -811,10 +883,18 @@ async function uninstallFlow(hasDesktopUtils) {
   }
   console.log('');
 
-  const confirm = await askYesNo('Confirm uninstallation?', false);
-  if (!confirm) {
-    log.info('Uninstallation cancelled.');
-    return;
+  try {
+    const confirm = await askYesNo('Confirm uninstallation?', false);
+    if (!confirm) {
+      log.info('Uninstallation cancelled.');
+      return { success: false, cancelled: true };
+    }
+  } catch (e) {
+    if (e.message === 'ESC') {
+      log.warn('\nUninstallation cancelled by user (ESC pressed). Returning to Main Menu...');
+      return { success: false, cancelled: true };
+    }
+    throw e;
   }
 
   // 1. Delete .desktop entry file
@@ -850,6 +930,16 @@ async function uninstallFlow(hasDesktopUtils) {
   }
 
   log.success(`\n🎉 ${targetApp.appName} has been uninstalled successfully! 🗑️\n`);
+  return { success: true };
+}
+
+// Helper to wait for enter key, allowing ESC to also go back
+async function waitForKey() {
+  try {
+    await ask('Press Enter to return to the Main Menu...');
+  } catch (e) {
+    // Silently consume ESC or any other rejection to return to main menu
+  }
 }
 
 // Main execution function
@@ -868,24 +958,38 @@ async function main() {
     
     if (selectedIdx === 0) {
       try {
-        await createFlow(hasDesktopUtils);
+        const result = await createFlow(hasDesktopUtils);
+        if (result && result.success) {
+          await waitForKey();
+        } else if (result && result.cancelled) {
+          // Do not wait, return directly to main menu
+        } else {
+          await waitForKey();
+        }
       } catch (e) {
         log.error('An error occurred during application creation:');
         console.error(e);
+        await waitForKey();
       }
     } else if (selectedIdx === 1) {
       try {
-        await uninstallFlow(hasDesktopUtils);
+        const result = await uninstallFlow(hasDesktopUtils);
+        if (result && result.success) {
+          await waitForKey();
+        } else if (result && result.cancelled) {
+          // Do not wait, return directly to main menu
+        } else {
+          await waitForKey();
+        }
       } catch (e) {
         log.error('An error occurred during application uninstallation:');
         console.error(e);
+        await waitForKey();
       }
     } else if (selectedIdx === 2) {
       log.info('Thank you for using Deskify! Goodbye! 👋');
       process.exit(0);
     }
-    
-    await ask('Press Enter to return to the Main Menu...');
   }
 }
 
