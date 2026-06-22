@@ -1,9 +1,4 @@
-# Deskify 🚀
-
-[![NPM Version](https://img.shields.io/npm/v/deskify-cli.svg)](https://www.npmjs.com/package/deskify-cli)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Node.js Version](https://img.shields.io/badge/node-%3E%3D14.0.0-blue.svg)](https://nodejs.org/)
-[![Platform](https://img.shields.io/badge/platform-Linux-orange.svg)](#)
+# Deskify
 
 An ambitious, interactive, and **zero-dependency** CLI tool designed to effortlessly convert any web page into a native-feeling Linux desktop application using Electron (via Nativefier) in a single command.
 
@@ -19,7 +14,7 @@ An ambitious, interactive, and **zero-dependency** CLI tool designed to effortle
 
 ---
 
-## 💡 The Problem
+## The Problem
 
 Running websites as desktop applications in Linux is fantastic for productivity, but doing it manually via Electron or Nativefier involves a tedious and repetitive sequence:
 1. **Compiling**: Running complex CLI arguments for resolution, persisting sessions, and restricting domains.
@@ -31,7 +26,7 @@ Running websites as desktop applications in Linux is fantastic for productivity,
 
 ---
 
-## ✨ Features
+## Features
 
 - 🖥️ **Interactive Wizard**: No command arguments to memorize. Simply type `deskify` and follow the beautiful, colorized prompts.
 - 🔗 **Smart Defaults**: Enter any URL (e.g., `https://panggon.danyakmallun.dev`) and Deskify will automatically extract the app name, domain, and set up domain boundary regexes (`.*panggon\.danyakmallun\.dev.*`) so links inside the app stay inside, and outside links open in your default browser.
@@ -43,7 +38,7 @@ Running websites as desktop applications in Linux is fantastic for productivity,
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### 1. Requirements
 
@@ -87,7 +82,7 @@ npm install -g .
 
 ---
 
-## 🛠️ How It Works
+## How It Works
 
 ```mermaid
 graph TD
@@ -105,6 +100,6 @@ graph TD
 
 ---
 
-## 📄 License
+## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
