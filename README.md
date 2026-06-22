@@ -84,19 +84,14 @@ npm install -g .
 
 ## How It Works
 
-```mermaid
-graph TD
-    A[User Types URL & Name] --> B[Pre-flight Check: Node/NPM/Apt]
-    B --> C[Auto-download High-Res Favicon]
-    C --> D[Compile Webapp via Nativefier]
-    D --> E[Move app package to ~/Apps/]
-    E --> F[Parse generated package.json for Name & Hash]
-    F --> G[Reconstruct exact StartupWMClass]
-    G --> H[Run Sudo chmod/chown on chrome-sandbox]
-    H --> I[Generate ~/.local/share/applications/App.desktop]
-    I --> J[Run update-desktop-database]
-    J --> K[App appears in System Search & Dock with proper icon!]
-```
+Deskify automates the following sequence:
+1. **Pre-flight Checks**: Verifies Node.js, NPM, and system dependencies are available.
+2. **Icon Extraction**: Automatically crawls or queries high-resolution favicons for your application.
+3. **Compilation**: Packages the web app into an Electron wrapper via Nativefier.
+4. **App Organization**: Places the package folders inside a clean `~/Apps` installation directory.
+5. **StartupWMClass Mapping**: Parses the package details to map window instances correctly to the taskbar icon.
+6. **Sandbox Configuration**: Sets the appropriate root permissions on the Chrome sandbox binary.
+7. **Shortcut Registration**: Creates the launcher database entry (`.desktop`) and updates GNOME shortcuts.
 
 ---
 
