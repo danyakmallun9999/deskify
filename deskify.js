@@ -128,31 +128,158 @@ function parseUrlDetails(urlStr) {
   }
 }
 
-// Download high quality favicon
-function downloadFavicon(domain, outputPath) {
+// Helper to download a file from a URL, following redirects
+function downloadUrl(urlStr, outputPath, redirectCount = 0) {
   return new Promise((resolve) => {
-    // Google Favicon service supports size up to 128px
-    const url = `https://www.google.com/s2/favicons?sz=128&domain=${domain}`;
+    if (redirectCount > 5) {
+      resolve(false); // prevent infinite redirect loops
+      return;
+    }
     
-    const file = fs.createWriteStream(outputPath);
-    https.get(url, (response) => {
-      if (response.statusCode === 200) {
-        response.pipe(file);
-        file.on('finish', () => {
-          file.close();
-          resolve(true);
-        });
-      } else {
-        file.close();
-        fs.unlink(outputPath, () => {});
+    try {
+      https.get(urlStr, (response) => {
+        // Handle redirects (301, 302, 307, 308)
+        if ([301, 302, 307, 308].includes(response.statusCode) && response.headers.location) {
+          let redirectUrl = response.headers.location;
+          // Resolve relative redirects
+          if (redirectUrl.startsWith('/')) {
+            const parsed = new URL(urlStr);
+            redirectUrl = `${parsed.protocol}//${parsed.host}${redirectUrl}`;
+          }
+          resolve(downloadUrl(redirectUrl, outputPath, redirectCount + 1));
+          return;
+        }
+
+        if (response.statusCode === 200) {
+          const file = fs.createWriteStream(outputPath);
+          response.pipe(file);
+          file.on('finish', () => {
+            file.close();
+            resolve(true);
+          });
+        } else {
+          resolve(false);
+        }
+      }).on('error', () => {
         resolve(false);
-      }
-    }).on('error', (err) => {
-      file.close();
-      fs.unlink(outputPath, () => {});
+      });
+    } catch (e) {
       resolve(false);
-    });
+    }
   });
+}
+
+// Helper to fetch HTML content of a URL, following redirects
+function getHtml(urlStr, redirectCount = 0) {
+  return new Promise((resolve) => {
+    if (redirectCount > 5) {
+      resolve('');
+      return;
+    }
+
+    try {
+      https.get(urlStr, (response) => {
+        if ([301, 302, 307, 308].includes(response.statusCode) && response.headers.location) {
+          let redirectUrl = response.headers.location;
+          if (redirectUrl.startsWith('/')) {
+            const parsed = new URL(urlStr);
+            redirectUrl = `${parsed.protocol}//${parsed.host}${redirectUrl}`;
+          }
+          resolve(getHtml(redirectUrl, redirectCount + 1));
+          return;
+        }
+        
+        if (response.statusCode !== 200) {
+          resolve('');
+          return;
+        }
+        
+        let data = '';
+        response.on('data', chunk => { data += chunk; });
+        response.on('end', () => { resolve(data); });
+      }).on('error', () => {
+        resolve('');
+      });
+    } catch (e) {
+      resolve('');
+    }
+  });
+}
+
+// Helper to extract absolute icon URL from HTML
+function extractIconUrl(html, baseUrl) {
+  // Look for rel="icon", rel="shortcut icon", or rel="apple-touch-icon"
+  const matches = html.match(/<link[^>]*rel=["'](icon|shortcut icon|apple-touch-icon)["'][^>]*>/gi);
+  if (matches) {
+    for (const link of matches) {
+      const hrefMatch = link.match(/href=["']([^"']+)["']/i);
+      if (hrefMatch) {
+        let href = hrefMatch[1];
+        // Resolve absolute URL
+        if (!/^https?:\/\//i.test(href)) {
+          try {
+            const parsed = new URL(baseUrl);
+            if (href.startsWith('//')) {
+              href = parsed.protocol + href;
+            } else if (href.startsWith('/')) {
+              href = `${parsed.protocol}//${parsed.host}${href}`;
+            } else {
+              const pathname = parsed.pathname.endsWith('/') ? parsed.pathname : path.dirname(parsed.pathname) + '/';
+              href = `${parsed.protocol}//${parsed.host}${pathname}${href}`;
+            }
+          } catch (e) {
+            continue;
+          }
+        }
+        return href;
+      }
+    }
+  }
+  return null;
+}
+
+// Dynamic favicon downloader flow supporting Google API, direct scraping, and default fallback
+async function downloadFaviconFlow(targetUrl, domain, outputPath) {
+  // 1. Try Google Favicon Service (follows redirects)
+  const googleUrl = `https://www.google.com/s2/favicons?sz=128&domain=${domain}`;
+  let success = await downloadUrl(googleUrl, outputPath);
+  if (success) {
+    // Verify it didn't download a tiny 1x1 default spacer/404 image (file size less than 1KB)
+    try {
+      const stats = fs.statSync(outputPath);
+      if (stats.size > 1000) return true; // Keep it if it's a real icon
+      fs.unlinkSync(outputPath); // Delete generic tiny favicon
+    } catch (e) {}
+  }
+
+  // 2. Try scraping target URL directly (great for local/private servers)
+  log.info('Google Favicon service failed or returned fallback. Scraping website directly...');
+  try {
+    const html = await getHtml(targetUrl);
+    if (html) {
+      const iconUrl = extractIconUrl(html, targetUrl);
+      if (iconUrl) {
+        log.info(`Found custom icon link in HTML: ${iconUrl}`);
+        success = await downloadUrl(iconUrl, outputPath);
+        if (success) return true;
+      }
+    }
+  } catch (e) {
+    // Ignore scraper errors
+  }
+
+  // 3. Try default fallback path: https://domain/favicon.ico
+  log.info('Scraper failed. Trying default fallback path /favicon.ico...');
+  try {
+    const parsed = new URL(targetUrl);
+    const fallbackUrl = `${parsed.protocol}//${parsed.host}/favicon.ico`;
+    success = await downloadUrl(fallbackUrl, outputPath);
+    if (success) return true;
+  } catch (e) {
+    // Ignore fallback errors
+  }
+
+  return false;
 }
 
 // Print startup header
@@ -233,8 +360,7 @@ async function createFlow(hasDesktopUtils) {
     }
     const tempIconPath = path.join(tempIconDir, `${appName.toLowerCase()}_favicon.png`);
     
-    log.info(`Downloading favicon for domain: ${urlDetails.hostname}...`);
-    const success = await downloadFavicon(urlDetails.hostname, tempIconPath);
+    const success = await downloadFaviconFlow(targetUrl, urlDetails.hostname, tempIconPath);
     
     if (success) {
       log.success('Favicon downloaded successfully!');
