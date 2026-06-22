@@ -1,0 +1,481 @@
+#!/usr/bin/env node
+
+/**
+ * deskify.js
+ * An interactive, zero-dependency CLI tool to turn web pages into Linux desktop applications using Nativefier.
+ * Author: Antigravity AI
+ * License: MIT
+ */
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const https = require('https');
+const { execSync, spawn } = require('child_process');
+const readline = require('readline');
+
+// ANSI escape codes for styling
+const colors = {
+  reset: '\x1b[0m',
+  bright: '\x1b[1m',
+  dim: '\x1b[2m',
+  underline: '\x1b[4m',
+  blink: '\x1b[5m',
+  reverse: '\x1b[7m',
+  hidden: '\x1b[8m',
+  
+  black: '\x1b[30m',
+  red: '\x1b[31m',
+  green: '\x1b[32m',
+  yellow: '\x1b[33m',
+  blue: '\x1b[34m',
+  magenta: '\x1b[35m',
+  cyan: '\x1b[36m',
+  white: '\x1b[37m',
+  
+  bgBlack: '\x1b[40m',
+  bgRed: '\x1b[41m',
+  bgGreen: '\x1b[42m',
+  bgYellow: '\x1b[43m',
+  bgBlue: '\x1b[44m',
+  bgMagenta: '\x1b[45m',
+  bgCyan: '\x1b[46m',
+  bgWhite: '\x1b[47m'
+};
+
+// Console output helpers
+const log = {
+  info: (msg) => console.log(`${colors.cyan}info:${colors.reset} ${msg}`),
+  success: (msg) => console.log(`${colors.green}success:${colors.reset} ${colors.bright}${msg}${colors.reset}`),
+  warn: (msg) => console.log(`${colors.yellow}warning:${colors.reset} ${msg}`),
+  error: (msg) => console.error(`${colors.red}error:${colors.reset} ${colors.bright}${msg}${colors.reset}`),
+  bold: (msg) => console.log(`${colors.bright}${msg}${colors.reset}`),
+  accent: (msg) => console.log(`${colors.magenta}${msg}${colors.reset}`)
+};
+
+// Help helper to expand tilde in paths
+function expandHome(pathStr) {
+  if (!pathStr) return '';
+  if (pathStr.startsWith('~/') || pathStr === '~') {
+    return pathStr.replace('~', os.homedir());
+  }
+  return pathStr;
+}
+
+// Helper to ask a question via readline
+function ask(questionText, defaultValue = '') {
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout
+  });
+
+  return new Promise((resolve) => {
+    const formattedQuestion = defaultValue 
+      ? `${colors.bright}${questionText}${colors.reset} ${colors.dim}(default: ${defaultValue})${colors.reset}: `
+      : `${colors.bright}${questionText}${colors.reset}: `;
+
+    rl.question(formattedQuestion, (answer) => {
+      rl.close();
+      resolve(answer.trim() || defaultValue);
+    });
+  });
+}
+
+// Helper to ask a yes/no question
+async function askYesNo(questionText, defaultYes = true) {
+  const defaultStr = defaultYes ? 'Y/n' : 'y/N';
+  const answer = await ask(`${questionText} (${defaultStr})`);
+  if (!answer) return defaultYes;
+  return answer.toLowerCase().startsWith('y');
+}
+
+// Extract domain and subdomains for smart defaults
+function parseUrlDetails(urlStr) {
+  try {
+    // Add protocol if missing for URL parsing
+    let cleanUrl = urlStr;
+    if (!/^https?:\/\//i.test(urlStr)) {
+      cleanUrl = 'https://' + urlStr;
+    }
+    const parsed = new URL(cleanUrl);
+    const hostname = parsed.hostname;
+    
+    // Extract a nice default app name (first segment of domain, e.g. panggon.danyakmallun.dev -> Panggon)
+    const segments = hostname.split('.');
+    let nameDefault = 'Webapp';
+    if (segments.length > 0) {
+      const firstSegment = segments[0] === 'www' && segments.length > 1 ? segments[1] : segments[0];
+      nameDefault = firstSegment.charAt(0).toUpperCase() + firstSegment.slice(1);
+    }
+
+    // Escape dots for regex
+    const escapedDomain = hostname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regexDefault = `.*${escapedDomain}.*`;
+
+    return {
+      cleanUrl,
+      hostname,
+      nameDefault,
+      regexDefault
+    };
+  } catch (e) {
+    return {
+      cleanUrl: urlStr,
+      hostname: '',
+      nameDefault: 'Webapp',
+      regexDefault: '.*'
+    };
+  }
+}
+
+// Download high quality favicon
+function downloadFavicon(domain, outputPath) {
+  return new Promise((resolve) => {
+    // Google Favicon service supports size up to 128px
+    const url = `https://www.google.com/s2/favicons?sz=128&domain=${domain}`;
+    
+    const file = fs.createWriteStream(outputPath);
+    https.get(url, (response) => {
+      if (response.statusCode === 200) {
+        response.pipe(file);
+        file.on('finish', () => {
+          file.close();
+          resolve(true);
+        });
+      } else {
+        file.close();
+        fs.unlink(outputPath, () => {});
+        resolve(false);
+      }
+    }).on('error', (err) => {
+      file.close();
+      fs.unlink(outputPath, () => {});
+      resolve(false);
+    });
+  });
+}
+
+// Print startup header
+function printHeader() {
+  console.clear();
+  console.log(`${colors.cyan}${colors.bright}`);
+  console.log(`      _           _   _  __       `);
+  console.log(`   __| | ___  ___| |_( )/ _|_   _ `);
+  console.log(`  / _\` |/ _ \\/ __| |/ /| |_| | | |`);
+  console.log(` | (_| |  __/\\__ \\    <|  _| |_| |`);
+  console.log(`  \\__,_|\\___||___/_|\\_\\\\_|  \\__, |`);
+  console.log(`                            |___/ `);
+  console.log(`   Web to Linux Desktop App Packager${colors.reset}`);
+  console.log(`${colors.dim}--------------------------------------------------${colors.reset}\n`);
+}
+
+// Verification checks
+function runPreflightChecks() {
+  log.info('Running system pre-flight checks...');
+  
+  // 1. Check Node.js
+  try {
+    execSync('node -v', { stdio: 'ignore' });
+  } catch (e) {
+    log.error('Node.js is not installed or not in PATH.');
+    process.exit(1);
+  }
+
+  // 2. Check NPM
+  try {
+    execSync('npm -v', { stdio: 'ignore' });
+  } catch (e) {
+    log.error('NPM is not installed or not in PATH.');
+    process.exit(1);
+  }
+
+  // 3. Check update-desktop-database
+  let hasDesktopUtils = true;
+  try {
+    execSync('command -v update-desktop-database', { stdio: 'ignore' });
+  } catch (e) {
+    hasDesktopUtils = false;
+    log.warn('update-desktop-database not found. Shortcuts might not register instantly.');
+  }
+
+  log.success('Pre-flight checks passed successfully!\n');
+  return { hasDesktopUtils };
+}
+
+// Main execution function
+async function main() {
+  printHeader();
+  const { hasDesktopUtils } = runPreflightChecks();
+
+  // 1. Prompt for URL
+  let targetUrlInput = '';
+  while (!targetUrlInput) {
+    targetUrlInput = await ask('Enter Website URL (e.g., https://nextcloud.com)');
+    if (!targetUrlInput) {
+      log.error('URL cannot be empty. Please try again.');
+    }
+  }
+
+  // Parse details for defaults
+  const urlDetails = parseUrlDetails(targetUrlInput);
+  const targetUrl = urlDetails.cleanUrl;
+  
+  log.info(`Parsed Target URL: ${colors.bright}${targetUrl}${colors.reset}`);
+
+  // 2. Prompt for Name
+  const appName = await ask('Enter Application Name', urlDetails.nameDefault);
+
+  // 3. Prompt for Icon
+  let iconPath = '';
+  const useFavicon = await askYesNo('Download and use website favicon as app icon?', true);
+  
+  if (useFavicon) {
+    const tempIconDir = path.join(os.tmpdir(), 'deskify');
+    if (!fs.existsSync(tempIconDir)) {
+      fs.mkdirSync(tempIconDir, { recursive: true });
+    }
+    const tempIconPath = path.join(tempIconDir, `${appName.toLowerCase()}_favicon.png`);
+    
+    log.info(`Downloading favicon for domain: ${urlDetails.hostname}...`);
+    const success = await downloadFavicon(urlDetails.hostname, tempIconPath);
+    
+    if (success) {
+      log.success('Favicon downloaded successfully!');
+      iconPath = tempIconPath;
+    } else {
+      log.warn('Could not download favicon. Fallback to default Electron icon.');
+    }
+  } else {
+    const localIcon = await ask('Enter local PNG icon file path (leave empty for none)');
+    if (localIcon) {
+      const expandedIconPath = expandHome(localIcon);
+      if (fs.existsSync(expandedIconPath)) {
+        iconPath = expandedIconPath;
+      } else {
+        log.warn(`File "${localIcon}" not found. Fallback to default Electron icon.`);
+      }
+    }
+  }
+
+  // 4. Prompt for Persist option
+  const persistSession = await askYesNo('Persist session cookies, local storage, and cache?', true);
+
+  // 5. Prompt for Internal URLs Regex
+  const internalUrlsRegex = await ask('Internal URL pattern regex', urlDetails.regexDefault);
+
+  // 6. Window Dimensions
+  const width = await ask('Window width (pixels)', '1200');
+  const height = await ask('Window height (pixels)', '800');
+
+  // 7. Installation Path
+  const installPathInput = await ask('Installation directory', '~/Apps');
+  const installPath = expandHome(installPathInput);
+
+  // Summary before execution
+  console.log(`\n${colors.bright}--- Build Configuration Summary ---${colors.reset}`);
+  console.log(`App Name:      ${colors.green}${appName}${colors.reset}`);
+  console.log(`Target URL:    ${targetUrl}`);
+  console.log(`Persist:       ${persistSession ? 'Yes' : 'No'}`);
+  console.log(`Internal URLs: ${internalUrlsRegex}`);
+  console.log(`Dimensions:    ${width}x${height}`);
+  console.log(`Install Dir:   ${installPath}`);
+  if (iconPath) {
+    console.log(`Icon Path:     ${iconPath}`);
+  }
+  console.log(`${colors.dim}------------------------------------${colors.reset}\n`);
+
+  const proceed = await askYesNo('Proceed with build?', true);
+  if (!proceed) {
+    log.warn('Build aborted by user.');
+    process.exit(0);
+  }
+
+  // Ensure install path exists
+  if (!fs.existsSync(installPath)) {
+    log.info(`Creating installation directory: ${installPath}`);
+    fs.mkdirSync(installPath, { recursive: true });
+  }
+
+  // 8. Build using Nativefier
+  log.bold('\n[1/4] Running Nativefier compiler...');
+  
+  // Construct arguments
+  const args = [
+    'nativefier',
+    '--name', appName,
+    '--width', `${width}px`,
+    '--height', `${height}px`,
+    '--internal-urls', internalUrlsRegex,
+    '--out', installPath
+  ];
+
+  if (persistSession) {
+    args.push('--persist');
+  }
+
+  if (iconPath) {
+    args.push('--icon', iconPath);
+  }
+
+  args.push(targetUrl);
+
+  log.info(`Running command: npx ${args.join(' ')}`);
+
+  try {
+    // Run npx nativefier synchronously, streaming the output to the console
+    execSync(`npx -y ${args.map(a => `"${a}"`).join(' ')}`, { stdio: 'inherit' });
+    log.success('Nativefier compile completed!');
+  } catch (error) {
+    log.error('Nativefier failed to compile the application.');
+    console.error(error.message);
+    process.exit(1);
+  }
+
+  // 9. Find generated directory
+  log.bold('\n[2/4] Locating generated application folder...');
+  
+  // Search for the folder in the install directory. Nativefier outputs folder names like Name-linux-x64
+  const files = fs.readdirSync(installPath);
+  // Find folder matching appname-linux-x64 (case insensitive search)
+  const targetDirName = files.find(f => {
+    const isDir = fs.statSync(path.join(installPath, f)).isDirectory();
+    return isDir && f.toLowerCase().includes('linux-x64') && f.toLowerCase().includes(appName.toLowerCase());
+  });
+
+  if (!targetDirName) {
+    log.error(`Could not locate the generated application directory in ${installPath}.`);
+    log.info(`Available folders: ${files.join(', ')}`);
+    process.exit(1);
+  }
+
+  const appFolder = path.join(installPath, targetDirName);
+  log.success(`Located folder at: ${appFolder}`);
+
+  // Copy icon.png if we downloaded it and nativefier didn't put it in the root
+  const destIconPath = path.join(appFolder, 'icon.png');
+  if (iconPath && !fs.existsSync(destIconPath)) {
+    try {
+      fs.copyFileSync(iconPath, destIconPath);
+      log.info(`Copied application icon to: ${destIconPath}`);
+    } catch (e) {
+      log.warn(`Could not copy icon to root: ${e.message}`);
+    }
+  }
+
+  // 10. Dynamic StartupWMClass resolver by reading package.json
+  log.bold('\n[3/4] Resolving Linux window class (StartupWMClass)...');
+  
+  const pkgPath = path.join(appFolder, 'resources', 'app', 'package.json');
+  let startupWMClass = appName; // Default fallback
+  let packageJsonName = '';
+
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      packageJsonName = pkg.name; // e.g. nextcloud-nativefier-7cf0d6
+      log.info(`Found internal app ID in package.json: ${colors.bright}${packageJsonName}${colors.reset}`);
+      
+      // Nativefier generates name property as: lowercased-name-nativefier-hash
+      // We extract the hash from the end
+      const hashMatch = packageJsonName.match(/-nativefier-([a-f0-9]{6})$/);
+      if (hashMatch) {
+        const hash = hashMatch[1];
+        // Reconstruct the exact StartupWMClass matching the running Electron process.
+        // Electron capitalization matches appName (the product name) + '-nativefier-' + hash
+        startupWMClass = `${appName}-nativefier-${hash}`;
+        log.success(`Calculated StartupWMClass: ${colors.bright}${startupWMClass}${colors.reset}`);
+      } else {
+        startupWMClass = packageJsonName;
+        log.warn(`No hash found in package.json name. Using fallback: ${startupWMClass}`);
+      }
+    } catch (e) {
+      log.warn(`Could not parse internal package.json: ${e.message}. Using app name fallback.`);
+    }
+  } else {
+    log.warn('Could not find internal package.json. StartupWMClass might be inaccurate.');
+  }
+
+  // 11. Fix chrome-sandbox permissions via sudo
+  log.bold('\n[4/4] Setting up sandbox execution permissions (requires sudo)...');
+  const chromeSandboxPath = path.join(appFolder, 'chrome-sandbox');
+  
+  if (fs.existsSync(chromeSandboxPath)) {
+    log.info(`Applying root ownership and SUID bit to: ${chromeSandboxPath}`);
+    try {
+      // Execute permissions fix. stdio: 'inherit' displays password prompt nicely
+      execSync(`sudo chown root:root "${chromeSandboxPath}" && sudo chmod 4755 "${chromeSandboxPath}"`, { stdio: 'inherit' });
+      log.success('Sandbox permissions applied successfully!');
+    } catch (e) {
+      log.error('Failed to configure chrome-sandbox permissions.');
+      log.info('You may need to run this command manually:');
+      console.log(`  sudo chown root:root "${chromeSandboxPath}" && sudo chmod 4755 "${chromeSandboxPath}"`);
+    }
+  } else {
+    log.warn('chrome-sandbox file not found in build directory. Skipping permission adjustment.');
+  }
+
+  // 12. Create Desktop File
+  log.bold('\n[5/5] Generating Desktop Shortcut launcher...');
+  
+  const desktopEntriesDir = expandHome('~/.local/share/applications');
+  if (!fs.existsSync(desktopEntriesDir)) {
+    fs.mkdirSync(desktopEntriesDir, { recursive: true });
+  }
+
+  const desktopFilePath = path.join(desktopEntriesDir, `${appName.replace(/\s+/g, '')}.desktop`);
+  
+  // Locate binary executable (usually named after the AppName, case-sensitive)
+  const execPath = path.join(appFolder, appName);
+  // Locate icon path. Use root icon.png if exists, otherwise fallback to app folder
+  const finalIconPath = fs.existsSync(destIconPath) ? destIconPath : (iconPath || 'electron');
+
+  const desktopContent = `[Desktop Entry]
+Name=${appName}
+Comment=${appName} Web Desktop App
+Exec="${execPath}"
+Icon=${finalIconPath}
+Terminal=false
+Type=Application
+Categories=Network;WebBrowser;Application;
+StartupWMClass=${startupWMClass}
+`;
+
+  try {
+    fs.writeFileSync(desktopFilePath, desktopContent, 'utf8');
+    fs.chmodSync(desktopFilePath, 0o755); // make executable
+    log.success(`Shortcut created successfully at: ${desktopFilePath}`);
+
+    // Update desktop registry database
+    if (hasDesktopUtils) {
+      log.info('Updating local desktop shortcut registry database...');
+      execSync(`update-desktop-database "${desktopEntriesDir}"`, { stdio: 'ignore' });
+      log.success('Desktop shortcuts database updated!');
+    }
+  } catch (e) {
+    log.error(`Failed to write desktop launcher: ${e.message}`);
+  }
+
+  // Clean up temporary icons if any
+  if (useFavicon && iconPath && fs.existsSync(iconPath)) {
+    try {
+      fs.unlinkSync(iconPath);
+    } catch (e) {}
+  }
+
+  // Success summary
+  console.log(`\n${colors.green}${colors.bright}==================================================${colors.reset}`);
+  console.log(`${colors.green}${colors.bright} 🎉 CONGRATULATIONS! APP CREATED SUCCESSFULLY 🎉${colors.reset}`);
+  console.log(`${colors.green}${colors.bright}==================================================${colors.reset}`);
+  console.log(`App Name:      ${colors.bright}${appName}${colors.reset}`);
+  console.log(`Folder Path:   ${colors.cyan}${appFolder}${colors.reset}`);
+  console.log(`Shortcut Path: ${colors.cyan}${desktopFilePath}${colors.reset}`);
+  console.log(`WM_Class ID:   ${colors.magenta}${startupWMClass}${colors.reset}`);
+  console.log(`\nYou can now search for "${appName}" in your Linux App menu! 🚀\n`);
+}
+
+// Run main program
+main().catch((err) => {
+  log.error('An unexpected error occurred during execution:');
+  console.error(err);
+  process.exit(1);
+});
