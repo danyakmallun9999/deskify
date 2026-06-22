@@ -299,14 +299,16 @@ async function main() {
   // 8. Build using Nativefier
   log.bold('\n[1/4] Running Nativefier compiler...');
   
-  // Construct arguments
+  // Construct arguments matching Nativefier's positional syntax:
+  // nativefier <targetUrl> [outputDirectory] [options]
   const args = [
     'nativefier',
+    targetUrl,
+    installPath,
     '--name', appName,
     '--width', `${width}px`,
     '--height', `${height}px`,
-    '--internal-urls', internalUrlsRegex,
-    '--out', installPath
+    '--internal-urls', internalUrlsRegex
   ];
 
   if (persistSession) {
@@ -316,8 +318,6 @@ async function main() {
   if (iconPath) {
     args.push('--icon', iconPath);
   }
-
-  args.push(targetUrl);
 
   log.info(`Running command: npx ${args.join(' ')}`);
 
