@@ -1,5 +1,6 @@
 # Deskify 🚀
 
+[![NPM Version](https://img.shields.io/npm/v/deskify-cli.svg)](https://www.npmjs.com/package/deskify-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D14.0.0-blue.svg)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Linux-orange.svg)](#)
@@ -52,21 +53,35 @@ On Ubuntu/Debian/Mint:
 sudo apt update && sudo apt install -y nodejs npm
 ```
 
-### 2. Running Deskify
+### 2. Global Installation (Official Release)
 
-You don't even need to install Deskify to try it! Run it directly using `npx`:
+Install it globally directly from [npmjs.com](https://www.npmjs.com/package/deskify-cli):
 ```bash
-npx https://github.com/<your-username>/deskify
+npm install -g deskify-cli
 ```
-*(Or run it locally if you cloned the repository)*:
+
+Once installed, simply run it in any directory:
 ```bash
+deskify
+```
+
+*Note: If your system throws a "command not found: deskify" error, you can also run it instantly via `npx`:*
+```bash
+npx deskify-cli
+```
+
+### 3. Local Installation / Development
+
+If you want to run or build the project locally from the cloned repository:
+```bash
+# Clone the repository
+git clone https://github.com/<your-username>/deskify.git
+cd deskify
+
+# Run locally
 node deskify.js
-```
 
-### 3. Global Installation (Optional)
-
-Install it globally using NPM so you can call `deskify` anywhere in your terminal:
-```bash
+# Or link/install your local build globally
 npm install -g .
 ```
 
