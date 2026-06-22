@@ -392,19 +392,10 @@ async function createFlow(hasDesktopUtils) {
       packageJsonName = pkg.name; // e.g. nextcloud-nativefier-7cf0d6
       log.info(`Found internal app ID in package.json: ${colors.bright}${packageJsonName}${colors.reset}`);
       
-      // Nativefier generates name property as: lowercased-name-nativefier-hash
-      // We extract the hash from the end
-      const hashMatch = packageJsonName.match(/-nativefier-([a-f0-9]{6})$/);
-      if (hashMatch) {
-        const hash = hashMatch[1];
-        // Reconstruct the exact StartupWMClass matching the running Electron process.
-        // Electron capitalization matches appName (the product name) + '-nativefier-' + hash
-        startupWMClass = `${appName}-nativefier-${hash}`;
-        log.success(`Calculated StartupWMClass: ${colors.bright}${startupWMClass}${colors.reset}`);
-      } else {
-        startupWMClass = packageJsonName;
-        log.warn(`No hash found in package.json name. Using fallback: ${startupWMClass}`);
-      }
+      // Use the exact packageJsonName directly since Electron's window class instance name on Linux
+      // always matches the lowercase 'name' field in package.json.
+      startupWMClass = packageJsonName;
+      log.success(`Calculated StartupWMClass: ${colors.bright}${startupWMClass}${colors.reset}`);
     } catch (e) {
       log.warn(`Could not parse internal package.json: ${e.message}. Using app name fallback.`);
     }
