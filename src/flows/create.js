@@ -24,11 +24,24 @@ function printHeader() {
   console.log(`${colors.dim}--------------------------------------------------${colors.reset}\n`);
 }
 
-async function createFlow(hasDesktopUtils) {
+async function createFlow(hasDesktopUtils, existingConfig = null) {
   console.clear();
   printHeader();
-  log.bold('--- Create a New Desktop Application ---');
+  if (existingConfig) {
+    log.bold(`--- Edit/Update Desktop Application: ${existingConfig.appName} ---`);
+  } else {
+    log.bold('--- Create a New Desktop Application ---');
+  }
   console.log('');
+
+  let defaultTargetUrl = existingConfig ? existingConfig.url : '';
+  let defaultAppName = existingConfig ? existingConfig.appName : '';
+  let defaultPersist = existingConfig ? existingConfig.persist : true;
+  let defaultInternalUrls = existingConfig ? existingConfig.internalUrls : '';
+  let defaultWidth = existingConfig ? existingConfig.width : '1200';
+  let defaultHeight = existingConfig ? existingConfig.height : '800';
+  let defaultInstallPath = existingConfig ? path.dirname(existingConfig.appFolder) : '~/Apps';
+  let defaultNoSandbox = existingConfig ? existingConfig.noSandbox : false;
 
   let targetUrl = '';
   let appName = '';
@@ -38,11 +51,12 @@ async function createFlow(hasDesktopUtils) {
   let width = '1200';
   let height = '800';
   let installPath = '';
+  let noSandbox = false;
 
   try {
     let targetUrlInput = '';
     while (!targetUrlInput) {
-      targetUrlInput = await ask('Enter Website URL (e.g., https://nextcloud.com)');
+      targetUrlInput = await ask('Enter Website URL (e.g., https://nextcloud.com)', defaultTargetUrl);
       if (!targetUrlInput) {
         log.error('URL cannot be empty. Please try again.');
       }
@@ -53,7 +67,7 @@ async function createFlow(hasDesktopUtils) {
     
     log.info(`Parsed Target URL: ${colors.bright}${targetUrl}${colors.reset}`);
 
-    appName = await ask('Enter Application Name', urlDetails.nameDefault);
+    appName = await ask('Enter Application Name', defaultAppName || urlDetails.nameDefault);
 
     const useFavicon = await askYesNo('Download and use website favicon as app icon?', true);
     
@@ -81,12 +95,13 @@ async function createFlow(hasDesktopUtils) {
       }
     }
 
-    persistSession = await askYesNo('Persist session cookies, local storage, and cache?', true);
-    internalUrlsRegex = await ask('Internal URL pattern regex', urlDetails.regexDefault);
-    width = await ask('Window width (pixels)', '1200');
-    height = await ask('Window height (pixels)', '800');
+    persistSession = await askYesNo('Persist session cookies, local storage, and cache?', defaultPersist);
+    internalUrlsRegex = await ask('Internal URL pattern regex', defaultInternalUrls || urlDetails.regexDefault);
+    width = await ask('Window width (pixels)', defaultWidth);
+    height = await ask('Window height (pixels)', defaultHeight);
+    noSandbox = await askYesNo('Disable Chromium sandbox (avoids requiring sudo)?', defaultNoSandbox);
 
-    const installPathInput = await ask('Installation directory', '~/Apps');
+    const installPathInput = await ask('Installation directory', defaultInstallPath);
     installPath = expandHome(installPathInput);
 
     console.log(`\n${colors.bright}--- Build Configuration Summary ---${colors.reset}`);
@@ -95,6 +110,7 @@ async function createFlow(hasDesktopUtils) {
     console.log(`Persist:       ${persistSession ? 'Yes' : 'No'}`);
     console.log(`Internal URLs: ${internalUrlsRegex}`);
     console.log(`Dimensions:    ${width}x${height}`);
+    console.log(`Disable Sandbox: ${noSandbox ? 'Yes (Sudo-free)' : 'No (Requires Sudo)'}`);
     console.log(`Install Dir:   ${installPath}`);
     if (iconPath) {
       console.log(`Icon Path:     ${iconPath}`);
@@ -112,6 +128,16 @@ async function createFlow(hasDesktopUtils) {
       return { success: false, cancelled: true };
     }
     throw e;
+  }
+
+  // Deleting the existing application folder before rebuild to avoid folder name collisions
+  if (existingConfig && existingConfig.appFolder && fs.existsSync(existingConfig.appFolder)) {
+    log.info(`Deleting existing application folder for update: ${existingConfig.appFolder}`);
+    try {
+      fs.rmSync(existingConfig.appFolder, { recursive: true, force: true });
+    } catch (e) {
+      log.warn(`Could not delete existing folder: ${e.message}`);
+    }
   }
 
   if (!fs.existsSync(installPath)) {
@@ -210,26 +236,40 @@ async function createFlow(hasDesktopUtils) {
     log.warn('Could not find internal package.json. StartupWMClass might be inaccurate.');
   }
 
-  log.bold('\n[4/4] Setting up sandbox execution permissions (requires sudo)...');
-  const chromeSandboxPath = path.join(appFolder, 'chrome-sandbox');
-  if (fs.existsSync(chromeSandboxPath)) {
-    log.info(`Applying root ownership and SUID bit to: ${chromeSandboxPath}`);
-    try {
-      execSync(`sudo chown root:root "${chromeSandboxPath}" && sudo chmod 4755 "${chromeSandboxPath}"`, { stdio: 'inherit' });
-      log.success('Sandbox permissions applied successfully!');
-    } catch (e) {
-      log.error('Failed to configure chrome-sandbox permissions.');
-      log.info('You may need to run this command manually:');
-      console.log(`  sudo chown root:root "${chromeSandboxPath}" && sudo chmod 4755 "${chromeSandboxPath}"`);
-    }
+  if (noSandbox) {
+    log.info('\n[4/4] Skipping chrome-sandbox permissions adjustment (sandbox disabled)...');
   } else {
-    log.warn('chrome-sandbox file not found in build directory. Skipping permission adjustment.');
+    log.bold('\n[4/4] Setting up sandbox execution permissions (requires sudo)...');
+    const chromeSandboxPath = path.join(appFolder, 'chrome-sandbox');
+    if (fs.existsSync(chromeSandboxPath)) {
+      log.info(`Applying root ownership and SUID bit to: ${chromeSandboxPath}`);
+      try {
+        execSync(`sudo chown root:root "${chromeSandboxPath}" && sudo chmod 4755 "${chromeSandboxPath}"`, { stdio: 'inherit' });
+        log.success('Sandbox permissions applied successfully!');
+      } catch (e) {
+        log.error('Failed to configure chrome-sandbox permissions.');
+        log.info('You may need to run this command manually:');
+        console.log(`  sudo chown root:root "${chromeSandboxPath}" && sudo chmod 4755 "${chromeSandboxPath}"`);
+      }
+    } else {
+      log.warn('chrome-sandbox file not found in build directory. Skipping permission adjustment.');
+    }
   }
 
   log.bold('\n[5/5] Generating Desktop Shortcut launcher...');
   const desktopEntriesDir = expandHome('~/.local/share/applications');
   if (!fs.existsSync(desktopEntriesDir)) {
     fs.mkdirSync(desktopEntriesDir, { recursive: true });
+  }
+
+  // Delete the old desktop shortcut if updating to avoid leftovers (e.g. if the name changed)
+  if (existingConfig && existingConfig.filePath && fs.existsSync(existingConfig.filePath)) {
+    try {
+      fs.unlinkSync(existingConfig.filePath);
+      log.info(`Cleaned up old desktop shortcut: ${existingConfig.filePath}`);
+    } catch (e) {
+      log.warn(`Could not delete old desktop shortcut: ${e.message}`);
+    }
   }
 
   const desktopFilePath = path.join(desktopEntriesDir, `${appName.replace(/\s+/g, '')}.desktop`);
@@ -239,13 +279,19 @@ async function createFlow(hasDesktopUtils) {
   const desktopContent = `[Desktop Entry]
 Name=${appName}
 Comment=${appName} Web Desktop App
-Exec=${execPath}
+Exec=${execPath}${noSandbox ? ' --no-sandbox' : ''}
 Icon=${finalIconPath}
 Terminal=false
 Type=Application
 Categories=Network;WebBrowser;Application;
 StartupWMClass=${startupWMClass}
 X-Generated-By=deskify
+X-Deskify-URL=${targetUrl}
+X-Deskify-Width=${width}
+X-Deskify-Height=${height}
+X-Deskify-Persist=${persistSession}
+X-Deskify-NoSandbox=${noSandbox}
+X-Deskify-InternalUrls=${internalUrlsRegex}
 `;
 
   try {

@@ -12,6 +12,7 @@ const { colors, log } = require('./src/utils/colors');
 const { selectOption, waitForKey } = require('./src/utils/prompts');
 const { startSpinner, stopSpinner } = require('./src/utils/spinner');
 const { createFlow } = require('./src/flows/create');
+const { manageFlow } = require('./src/flows/manage');
 const { uninstallFlow } = require('./src/flows/uninstall');
 
 function printHeader() {
@@ -67,6 +68,7 @@ async function main() {
 
     const options = [
       'Create a new Desktop App',
+      'List & Manage existing Apps',
       'Uninstall an existing App',
       'Exit'
     ];
@@ -90,6 +92,14 @@ async function main() {
       }
     } else if (selectedIdx === 1) {
       try {
+        await manageFlow(hasDesktopUtils);
+      } catch (e) {
+        log.error('An error occurred during application management:');
+        console.error(e);
+        await waitForKey();
+      }
+    } else if (selectedIdx === 2) {
+      try {
         const result = await uninstallFlow(hasDesktopUtils);
         if (result && result.success) {
           await waitForKey();
@@ -103,7 +113,7 @@ async function main() {
         console.error(e);
         await waitForKey();
       }
-    } else if (selectedIdx === 2) {
+    } else if (selectedIdx === 3) {
       log.info('Thank you for using Deskify! Goodbye! 👋');
       process.exit(0);
     }
