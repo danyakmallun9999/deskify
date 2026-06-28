@@ -25,8 +25,7 @@ function ask(questionText, defaultValue = '') {
     
     let buffer = '';
     const rl = readline.createInterface({
-      input: process.stdin,
-      output: process.stdout
+      input: process.stdin
     });
     
     readline.emitKeypressEvents(process.stdin, rl);
@@ -91,8 +90,7 @@ function selectOption(questionText, options, defaultIndex = 0) {
   return new Promise((resolve) => {
     let selectedIndex = defaultIndex;
     const rl = readline.createInterface({
-      input: process.stdin,
-      output: process.stdout
+      input: process.stdin
     });
     
     readline.emitKeypressEvents(process.stdin, rl);
